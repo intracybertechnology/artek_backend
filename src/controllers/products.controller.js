@@ -128,7 +128,11 @@ const SORT_ORDERS = {
 };
 
 const findProducts = async (req, options) => {
-  const { category, subcategory, brand, search, availability, sort } = req.query;
+  const { category, subcategory, brand, availability, sort } = req.query;
+
+  // `q` is the search alias the frontend sends; `search` keeps working.
+  // Either matches name, model number and brand name (case-insensitive).
+  const search = req.query.q || req.query.search;
 
   // Defaults: page 1, limit 24. express-validator v7 sanitizers do not
   // write back into req.query, so parse the strings here (validation

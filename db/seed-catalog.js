@@ -12,8 +12,8 @@
  *     frontendSlugify() below
  *   - a category is matched by slug first, then by name; a row found by
  *     name with an old slug gets its slug updated ("slug fixed: old -> new")
- *   - a subcategory is matched by slug first, then by its category +
- *     name, with the same slug repair
+ *   - a subcategory is matched by its category + slug first, then by
+ *     its category + name, with the same slug repair
  *   - rows are never deleted, and descriptions are never changed
  *   - everything runs in one transaction: when a new slug is already
  *     owned by a different row, the run stops, rolls back and prints
@@ -160,16 +160,35 @@ const categories = [
     slug:         "servers-storage",
     name:         "Servers & storage",
     description:  "Rack, tower and storage hardware, supplied and configured.",
+    subcategories: [
+      "Rack servers",
+      "Tower servers",
+      "NAS storage",
+      "Storage arrays (SAN)",
+      "Server memory and drives",
+    ],
   },
   {
     slug:         "firewalls-security",
     name:         "Firewalls & security",
     description:  "Appliances and licences for edge and endpoint protection.",
+    subcategories: [
+      "Next-generation firewalls",
+      "UTM appliances",
+      "Email and web security",
+      "Endpoint security",
+    ],
   },
   {
     slug:         "backup-data-protection",
     name:         "Backup & data protection",
     description:  "Software and media for backup and archive.",
+    subcategories: [
+      "Backup software",
+      "Backup appliances",
+      "Tape drives and libraries",
+      "Cloud backup",
+    ],
   },
 ];
 
@@ -244,16 +263,20 @@ const brands = [
 // ── Guard: a slug must not be owned by a different row ──────────────
 // `excludeId` is the row that is about to take the slug (0 for inserts,
 // where no row may be excluded). Table names are fixed strings from
-// this file, never user input. Throwing here rolls back the whole run.
-const assertSlugFree = async (client, table, slug, excludeId) => {
-  const clash = await client.query(
-    `SELECT id, name FROM ${table} WHERE slug = $1 AND id <> $2`,
-    [slug, excludeId]
-  );
+// this file, never user input. For subcategories, `categoryId` limits
+// the check to the parent category (slugs are unique per category –
+// see db/schema.sql); it is null for the globally unique tables.
+// Throwing here rolls back the whole run.
+const assertSlugFree = async (client, table, slug, excludeId, categoryId = null) => {
+  const sql = categoryId === null
+    ? `SELECT id, name FROM ${table} WHERE slug = $1 AND id <> $2`
+    : `SELECT id, name FROM ${table} WHERE slug = $1 AND id <> $2 AND category_id = $3`;
+  const clash = await client.query(sql, categoryId === null ? [slug, excludeId] : [slug, excludeId, categoryId]);
   if (clash.rows.length > 0) {
     throw new Error(
-      `slug "${slug}" is already used by another ${table} row: ` +
-      `"${clash.rows[0].name}" (id ${clash.rows[0].id})`
+      `slug "${slug}" is already used by another ${table} row` +
+      (categoryId === null ? "" : " in this category") +
+      `: "${clash.rows[0].name}" (id ${clash.rows[0].id})`
     );
   }
 };
@@ -305,24 +328,28 @@ async function seedCategories(client) {
       }
     }
 
-    // Subcategories of this category
-    for (const name of category.subcategories || []) {
+
+    // Subcategories of this category. New rows keep the order of this
+    // list via sort_order; existing rows are never touched.
+    const subNames = category.subcategories || [];
+    for (let i = 0; i < subNames.length; i++) {
+      const name    = subNames[i];
       const subSlug = frontendSlugify(name);
 
-      // 1. Find by slug (subcategory slugs are unique across all
-      //    categories – see db/schema.sql)
+      // 1. Find by slug within this category (subcategory slugs are
+      //    unique per category – see db/schema.sql)
       let sub = (await client.query(
-        "SELECT id, slug, name, category_id FROM subcategories WHERE slug = $1",
-        [subSlug]
+        "SELECT id, slug, name FROM subcategories WHERE category_id = $1 AND slug = $2",
+        [row.id, subSlug]
       )).rows[0];
 
       if (sub) {
-        // A slug hit only counts when it really is this subcategory
-        // (same category, same name); anything else is a conflict
-        if (sub.category_id !== row.id || sub.name.toLowerCase() !== name.toLowerCase()) {
+        // A category + slug hit only counts when it really is this
+        // subcategory; a different name is a conflict
+        if (sub.name.toLowerCase() !== name.toLowerCase()) {
           throw new Error(
-            `slug "${subSlug}" is already used by another subcategories row: ` +
-            `"${sub.name}" (id ${sub.id})`
+            `slug "${subSlug}" is already used by another subcategories row ` +
+            `in this category: "${sub.name}" (id ${sub.id})`
           );
         }
         console.log(`ℹ️   Subcategory "${name}" already exists – skipped`);
@@ -338,7 +365,7 @@ async function seedCategories(client) {
 
       if (sub) {
         // Found under an old slug – repair the slug, nothing else
-        await assertSlugFree(client, "subcategories", subSlug, sub.id);
+        await assertSlugFree(client, "subcategories", subSlug, sub.id, row.id);
         await client.query(
           "UPDATE subcategories SET slug = $1 WHERE id = $2",
           [subSlug, sub.id]
@@ -346,11 +373,11 @@ async function seedCategories(client) {
         console.log(`🔧  slug fixed: ${sub.slug} -> ${subSlug}`);
       } else {
         // 3. Brand-new subcategory
-        await assertSlugFree(client, "subcategories", subSlug, 0);
+        await assertSlugFree(client, "subcategories", subSlug, 0, row.id);
         await client.query(
-          `INSERT INTO subcategories (category_id, name, slug)
-           VALUES ($1, $2, $3)`,
-          [row.id, name, subSlug]
+          `INSERT INTO subcategories (category_id, name, slug, sort_order)
+           VALUES ($1, $2, $3, $4)`,
+          [row.id, name, subSlug, i + 1]
         );
         console.log(`✅  Subcategory "${name}" created`);
       }
