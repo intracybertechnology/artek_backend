@@ -20,17 +20,42 @@ CREATE TABLE IF NOT EXISTS categories (
   name        VARCHAR(150) NOT NULL,
   slug        VARCHAR(150) NOT NULL UNIQUE,
   description TEXT,
+  sort_order  INTEGER      NOT NULL DEFAULT 0,
+  is_active   BOOLEAN      NOT NULL DEFAULT true,
   created_at  TIMESTAMPTZ  NOT NULL DEFAULT NOW()
 );
 
--- Product subcategories (belong to a category)
+-- Product subcategories (belong to a category).
+-- Slugs are unique within a category, not across categories – two
+-- categories may each have a subcategory called "Rack servers"
+-- (see the admin categories API contract).
 CREATE TABLE IF NOT EXISTS subcategories (
   id          SERIAL PRIMARY KEY,
   category_id INTEGER      NOT NULL REFERENCES categories (id) ON DELETE CASCADE,
   name        VARCHAR(150) NOT NULL,
-  slug        VARCHAR(150) NOT NULL UNIQUE,
-  created_at  TIMESTAMPTZ  NOT NULL DEFAULT NOW()
+  slug        VARCHAR(150) NOT NULL,
+  description TEXT,
+  sort_order  INTEGER      NOT NULL DEFAULT 0,
+  is_active   BOOLEAN      NOT NULL DEFAULT true,
+  created_at  TIMESTAMPTZ  NOT NULL DEFAULT NOW(),
+  CONSTRAINT uq_subcategories_category_slug UNIQUE (category_id, slug)
 );
+
+-- ── Upgrades for databases created before sort_order / is_active ──
+-- npm run migrate replays this whole file, so these ALTERs are the
+-- migration path for existing installs. On a fresh database the
+-- CREATE TABLE statements above already have the columns, which makes
+-- every statement below a no-op.
+ALTER TABLE categories    ADD COLUMN IF NOT EXISTS sort_order INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE categories    ADD COLUMN IF NOT EXISTS is_active  BOOLEAN NOT NULL DEFAULT true;
+ALTER TABLE subcategories ADD COLUMN IF NOT EXISTS description TEXT;
+ALTER TABLE subcategories ADD COLUMN IF NOT EXISTS sort_order  INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE subcategories ADD COLUMN IF NOT EXISTS is_active   BOOLEAN NOT NULL DEFAULT true;
+
+-- Older installs had a global UNIQUE constraint on subcategories.slug;
+-- the per-category unique index below (same name as the table
+-- constraint above, so both paths converge on one index) replaces it.
+ALTER TABLE subcategories DROP CONSTRAINT IF EXISTS subcategories_slug_key;
 
 -- Brands
 CREATE TABLE IF NOT EXISTS brands (
@@ -96,6 +121,7 @@ CREATE TABLE IF NOT EXISTS quote_requests (
 
 CREATE INDEX IF NOT EXISTS idx_categories_slug        ON categories    (slug);
 CREATE INDEX IF NOT EXISTS idx_subcategories_slug     ON subcategories (slug);
+CREATE UNIQUE INDEX IF NOT EXISTS uq_subcategories_category_slug ON subcategories (category_id, slug);
 CREATE INDEX IF NOT EXISTS idx_brands_slug            ON brands        (slug);
 
 CREATE INDEX IF NOT EXISTS idx_products_slug          ON products (slug);

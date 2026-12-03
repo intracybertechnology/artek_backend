@@ -128,7 +128,11 @@ const SORT_ORDERS = {
 };
 
 const findProducts = async (req, options) => {
-  const { category, subcategory, brand, search, availability, sort } = req.query;
+  const { category, subcategory, brand, availability, sort } = req.query;
+
+  // `q` is the search alias the frontend sends; `search` keeps working.
+  // Either matches name, model number and brand name (case-insensitive).
+  const search = req.query.q || req.query.search;
 
   // Defaults: page 1, limit 24. express-validator v7 sanitizers do not
   // write back into req.query, so parse the strings here (validation
@@ -208,8 +212,27 @@ const DETAIL_SELECT = `
   LEFT JOIN categories    c ON c.id = p.category_id
   LEFT JOIN subcategories s ON s.id = p.subcategory_id`;
 
+// Specifications are stored as a JSONB object of key → value pairs.
+// The public response exposes them as an ordered array of { key, value }:
+// the stored order is kept, entries whose key or value is empty are
+// dropped, and [] is returned when the product has no specifications.
+const mapSpecifications = (specifications) => {
+  if (!specifications || typeof specifications !== "object" || Array.isArray(specifications)) {
+    return [];
+  }
+  return Object.entries(specifications)
+    .filter(([key, value]) => {
+      const hasKey   = String(key).trim() !== "";
+      const hasValue = value !== null && value !== undefined && String(value).trim() !== "";
+      return hasKey && hasValue;
+    })
+    .map(([key, value]) => ({ key, value: String(value) }));
+};
+
 // Shape a detail row for the response. `admin` adds the management
-// fields (is_active, deleted_at, ...) that the edit form needs.
+// fields (is_active, deleted_at, ...) that the edit form needs, and keeps
+// specifications in their stored object form for the admin form. The
+// public response (admin = false) gets the ordered array instead.
 const buildDetail = (row, images, admin) => {
   const product = {
     id:            row.id,
@@ -218,7 +241,7 @@ const buildDetail = (row, images, admin) => {
     model_number:  row.model_number,
     description:   row.description,
     availability:  row.availability,
-    specifications: row.specifications,
+    specifications: admin ? row.specifications : mapSpecifications(row.specifications),
     created_at:    row.created_at,
     brand:          row.brand_id
       ? { id: row.brand_id, name: row.brand_name, slug: row.brand_slug }
